@@ -24,16 +24,19 @@ from make_split import PROMPTS, shuffled_dolly, N_TEST  # noqa: E402
 
 TEACHER = os.environ.get("TEACHER", "Qwen/Qwen3.5-9B")
 OUT_DIR = "/kaggle/working" if os.path.isdir("/kaggle/working") else "out"
-BATCH = 8
-MAX_FULL = 400   # a full answer longer than this is cut; those rows are flagged and dropped later
+BATCH = int(os.environ.get("BATCH", 32))  # generation is memory-bound: bigger batch is nearly free
+MAX_FULL = 300   # a full answer longer than this is cut; those rows are flagged and dropped later
 MAX_SHORT = 120
 
-FULL_SYSTEM = "Answer the question accurately and helpfully, as a good assistant would."
+FULL_SYSTEM = (
+    "Answer the question accurately and helpfully, as a good assistant would, in at most 150 words. "
+    "If you do not know the answer or the subject is unknown to you, say so instead of guessing."
+)
 SHORT_SYSTEM = (
     "You rewrite answers as short as possible. Keep every key fact of the full answer: names, numbers, "
     "causes, steps. Drop everything else: greetings, hedging, repetition, examples, articles and filler words. "
     "Fragments are fine. Never add a fact that is not in the full answer. Never answer with one or two words "
-    "if the full answer holds more facts than that. Output only the short answer.\n\n"
+    "if the full answer holds more facts than that. Use at most 20 words, fewer when the facts fit. Output only the short answer.\n\n"
     "Style examples (question, then short answer):\n"
 )
 
