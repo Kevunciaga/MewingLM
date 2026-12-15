@@ -4,6 +4,7 @@ Needs prompts/few_shot.jsonl, prompts/test.jsonl and src/make_split.py next to i
 
     python src/kaggle_teacher.py sample 20     # 20 training-pool prompts, to eyeball before a bulk run
     python src/kaggle_teacher.py generate 500  # training rows -> train.jsonl
+    python src/kaggle_teacher.py generate 1500 800  # pool[800:1500] -> train_from800.jsonl (second machine)
     python src/kaggle_teacher.py test          # the 200 held-out prompts -> test_full.jsonl (retention reference only)
 
 Each row: prompt, full, full_truncated, short, short_truncated, teacher. Rows append as they go;
@@ -126,11 +127,13 @@ if __name__ == "__main__":
     os.makedirs(OUT_DIR, exist_ok=True)
     mode = sys.argv[1] if len(sys.argv) > 1 else "sample"
     n = int(sys.argv[2]) if len(sys.argv) > 2 else 20
+    start = int(sys.argv[3]) if len(sys.argv) > 3 else 0  # first pool index; lets two machines split the pool
     tok, model = load_teacher()
     if mode == "sample":
         run(tok, model, pool()[:n], os.path.join(OUT_DIR, "sample.jsonl"))
     elif mode == "generate":
-        run(tok, model, pool()[:n], os.path.join(OUT_DIR, "train.jsonl"))
+        name = "train.jsonl" if start == 0 else f"train_from{start}.jsonl"
+        run(tok, model, pool()[start:n], os.path.join(OUT_DIR, name))
     elif mode == "test":
         run(tok, model, test_prompts(), os.path.join(OUT_DIR, "test_full.jsonl"))
     else:
