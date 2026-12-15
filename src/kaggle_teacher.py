@@ -15,6 +15,8 @@ import os
 import sys
 import time
 
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # before torch loads
+
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
@@ -24,7 +26,7 @@ from make_split import PROMPTS, shuffled_dolly, N_TEST  # noqa: E402
 
 TEACHER = os.environ.get("TEACHER", "Qwen/Qwen3.5-9B")
 OUT_DIR = "/kaggle/working" if os.path.isdir("/kaggle/working") else "out"
-BATCH = int(os.environ.get("BATCH", 32))  # generation is memory-bound: bigger batch is nearly free
+BATCH = int(os.environ.get("BATCH", 24))  # generation is memory-bound: bigger batch is nearly free
 MAX_FULL = 300   # a full answer longer than this is cut; those rows are flagged and dropped later
 MAX_SHORT = 120
 
@@ -87,6 +89,22 @@ def generate(tok, model, messages_list, max_new):
     return [tok.decode(row, skip_special_tokens=True).strip() for row in new], truncated
 
 
+def answer(tok, model, batch):
+    """Two stages for one batch. On CUDA out-of-memory, retry as two half batches."""
+    try:
+        fulls, full_cut = generate(tok, model, [full_messages(p) for p in batch], MAX_FULL)
+        shorts, short_cut = generate(tok, model, [short_messages(p, a) for p, a in zip(batch, fulls)], MAX_SHORT)
+    except torch.OutOfMemoryError:
+        torch.cuda.empty_cache()
+        if len(batch) == 1:
+            raise
+        half = len(batch) // 2
+        print(f"out of memory at batch {len(batch)}, retrying as {half} + {len(batch) - half}", flush=True)
+        return answer(tok, model, batch[:half]) + answer(tok, model, batch[half:])
+    return [dict(zip(["prompt", "full", "full_truncated", "short", "short_truncated"], row), teacher=TEACHER)
+            for row in zip(batch, fulls, full_cut, shorts, short_cut)]
+
+
 def run(tok, model, prompts, path):
     done = set()
     if os.path.exists(path):
@@ -97,11 +115,8 @@ def run(tok, model, prompts, path):
     with open(path, "a") as f:
         for i in range(0, len(todo), BATCH):
             batch = todo[i:i + BATCH]
-            fulls, full_cut = generate(tok, model, [full_messages(p) for p in batch], MAX_FULL)
-            shorts, short_cut = generate(tok, model, [short_messages(p, a) for p, a in zip(batch, fulls)], MAX_SHORT)
-            for row in zip(batch, fulls, full_cut, shorts, short_cut):
-                f.write(json.dumps(dict(zip(
-                    ["prompt", "full", "full_truncated", "short", "short_truncated"], row), teacher=TEACHER)) + "\n")
+            for row in answer(tok, model, batch):
+                f.write(json.dumps(row) + "\n")
             f.flush()
             n = i + len(batch)
             print(f"{n}/{len(todo)}, {n / (time.time() - start) * 60:.0f} per minute", flush=True)
