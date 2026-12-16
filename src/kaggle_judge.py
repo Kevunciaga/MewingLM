@@ -13,7 +13,7 @@ Input rows: {"id", "source", "prompt", "full", "answer"}. Modes:
     python src/kaggle_judge.py keep out/judged_train.jsonl           # rows both judges accept -> out/train_final.jsonl
 
 Controls are built from the 200 test references: real short answers, the full answer itself, a short answer
-from another question, the first 3 words, and "I don't know." The wrong ones must score low.
+from another question, the first 3 words, "I don't know.", and the real short answer with its numbers changed (wrong_number) The wrong ones must score low.
 A judge that is also the teacher (Qwen) may go easy on its own style; Gemma is a different family.
 """
 
@@ -31,8 +31,8 @@ if os.environ.get("JUDGE_DRY_RUN"):  # local plumbing test with a small model, n
 OUT_DIR = "/kaggle/working" if os.path.isdir("/kaggle/working") else "out"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-BATCH = 8
-MAX_NEW = 500
+BATCH = 16
+MAX_NEW = 300
 MIN_RETENTION = 0.7  # per judge, for "keep"
 
 RUBRIC = (
@@ -160,6 +160,9 @@ def inputs_controls():
             "first_3_words": " ".join(r["short"].split()[:3]),
             "blank": "I don't know.",
         }
+        if re.search(r"\d", r["short"]):  # wrong facts: same sentence, numbers changed (year +7, other counts +3)
+            variants["wrong_number"] = re.sub(
+                r"\d+", lambda m: str(int(m.group()) + (7 if len(m.group()) >= 4 else 3)), r["short"])
         for source, answer in variants.items():
             out.append({"id": f"{source}-{i}", "source": source, "prompt": r["prompt"], "full": r["full"],
                         "answer": answer})
