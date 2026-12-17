@@ -94,9 +94,13 @@ def run_judge(key, model_id, rows):
             with torch.no_grad():
                 out = model.generate(**inputs, max_new_tokens=MAX_NEW, do_sample=False)
         except torch.OutOfMemoryError:
-            torch.cuda.empty_cache()
             if len(batch) == 1:
                 raise
+            out = None
+        if out is None:  # retry outside the except block: inside it, the failed batch's tensors stay alive
+            del inputs
+            gc.collect()
+            torch.cuda.empty_cache()
             half = len(batch) // 2
             print(f"{key}: out of memory at batch {len(batch)}, retrying as halves", flush=True)
             return score(batch[:half]) + score(batch[half:])
