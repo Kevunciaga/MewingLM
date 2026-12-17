@@ -34,7 +34,7 @@ if os.environ.get("JUDGE_DRY_RUN"):  # local plumbing test with a small model, n
 OUT_DIR = "/kaggle/working" if os.path.isdir("/kaggle/working") else "out"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
-BATCH = 16
+BATCH = int(os.environ.get("BATCH", 16))
 MAX_NEW = 300
 MIN_RETENTION = 0.7  # per judge, for "keep"
 
@@ -94,8 +94,11 @@ def run_judge(key, model_id, rows):
             with torch.no_grad():
                 out = model.generate(**inputs, max_new_tokens=MAX_NEW, do_sample=False)
         except torch.OutOfMemoryError:
-            if len(batch) == 1:
-                raise
+            if len(batch) == 1:  # one row too big: record it as unparsed, do not lose hours of work
+                print(f"{key}: out of memory on a single row, skipped", flush=True)
+                gc.collect()
+                torch.cuda.empty_cache()
+                return [""]
             out = None
         if out is None:  # retry outside the except block: inside it, the failed batch's tensors stay alive
             del inputs
