@@ -17,6 +17,7 @@ from another question, the first 3 words, "I don't know.", and the real short an
 A judge that is also the teacher (Qwen) may go easy on its own style; Gemma is a different family.
 """
 
+import gc
 import json
 import os
 import re
@@ -24,6 +25,8 @@ import shutil
 import sys
 import time
 from collections import defaultdict
+
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 JUDGES = {"qwen": "Qwen/Qwen3.5-9B", "gemma": "google/gemma-4-12B-it"}
 if os.environ.get("JUDGE_DRY_RUN"):  # local plumbing test with a small model, not real judging
@@ -74,7 +77,8 @@ def run_judge(key, model_id, rows):
     quant = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype)
     model = AutoModelForCausalLM.from_pretrained(model_id, quantization_config=quant, device_map={"": 0})
     model.eval()
-    print(f"{key}: loaded {model_id}, {len(rows)} answers", flush=True)
+    print(f"{key}: loaded {model_id}, {len(rows)} answers, "
+          f"{torch.cuda.memory_allocated() / 2**30:.1f} GiB on GPU", flush=True)
 
     def score(batch):
         texts = [
@@ -109,7 +113,8 @@ def run_judge(key, model_id, rows):
             print(f"{key}: {done}/{len(rows)}, {done / (time.time() - start) * 60:.0f} per minute", flush=True)
     failed = sum(r[key] is None for r in rows)
     print(f"{key}: done in {(time.time() - start) / 60:.1f} min, {failed} replies not parsed", flush=True)
-    del model
+    del model, score
+    gc.collect()  # model holds reference cycles; without this the next judge loads on top of it
     torch.cuda.empty_cache()
     if OUT_DIR == "/kaggle/working":  # Kaggle's disk cannot hold both judges' downloads at once
         shutil.rmtree(os.path.expanduser("~/.cache/huggingface/hub/models--" + model_id.replace("/", "--")),
@@ -123,7 +128,14 @@ def judge(path, limit=0):
     out = os.path.join(OUT_DIR, f"judged_{name}.jsonl")
     os.makedirs(OUT_DIR, exist_ok=True)
     print(f"{len(rows)} answers from {len({r['source'] for r in rows})} sources", flush=True)
+    if os.path.exists(out):  # resume: reuse judges that already finished
+        old = [json.loads(line) for line in open(out)]
+        if [r["prompt"] for r in old] == [r["prompt"] for r in rows]:
+            rows = old
     for key, model_id in JUDGES.items():
+        if all(key in r for r in rows):
+            print(f"{key}: already judged, skipping", flush=True)
+            continue
         run_judge(key, model_id, rows)
         with open(out, "w") as f:  # saved after each judge, in case the second one fails
             for r in rows:
