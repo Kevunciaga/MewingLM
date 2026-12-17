@@ -132,7 +132,10 @@ def judge(path, limit=0):
         old = [json.loads(line) for line in open(out)]
         if [r["prompt"] for r in old] == [r["prompt"] for r in rows]:
             rows = old
+    only = os.environ.get("JUDGE_ONLY")  # e.g. JUDGE_ONLY=gemma for a quick test of one judge
     for key, model_id in JUDGES.items():
+        if only and key != only:
+            continue
         if all(key in r for r in rows):
             print(f"{key}: already judged, skipping", flush=True)
             continue
