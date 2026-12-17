@@ -129,14 +129,14 @@ def judge(path, limit=0):
     rows = [json.loads(line) for line in open(path)]
     rows = rows[:limit] if limit else rows
     name = os.path.splitext(os.path.basename(path))[0]
-    out = os.path.join(OUT_DIR, f"judged_{name}.jsonl")
+    only = os.environ.get("JUDGE_ONLY")  # e.g. JUDGE_ONLY=gemma: run one judge alone, own output file
+    out = os.path.join(OUT_DIR, f"judged_{name}{'__' + only if only else ''}.jsonl")
     os.makedirs(OUT_DIR, exist_ok=True)
     print(f"{len(rows)} answers from {len({r['source'] for r in rows})} sources", flush=True)
     if os.path.exists(out):  # resume: reuse judges that already finished
         old = [json.loads(line) for line in open(out)]
         if [r["prompt"] for r in old] == [r["prompt"] for r in rows]:
             rows = old
-    only = os.environ.get("JUDGE_ONLY")  # e.g. JUDGE_ONLY=gemma for a quick test of one judge
     for key, model_id in JUDGES.items():
         if only and key != only:
             continue
@@ -214,6 +214,19 @@ def report(path):
     print(f"replies not parsed: { {k: sum(r[k] is None for r in rows) for k in keys} }")
 
 
+def merge(dst, *paths):
+    """Combine files judged by different judges (same rows, same order) into one."""
+    rows = [json.loads(line) for line in open(paths[0])]
+    for path in paths[1:]:
+        for r, extra in zip(rows, (json.loads(line) for line in open(path))):
+            assert r["prompt"] == extra["prompt"] and r["source"] == extra["source"], path
+            r.update({k: v for k, v in extra.items() if k in JUDGES or k.endswith("_raw")})
+    with open(dst, "w") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+    print(f"wrote {dst}: {len(rows)} rows")
+
+
 def accepted(r, keys=("qwen", "gemma")):
     return all(r.get(k) and retention(r[k]) >= MIN_RETENTION and r[k]["unsupported"] == 0 for k in keys)
 
@@ -234,6 +247,8 @@ if __name__ == "__main__":
         judge(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 0)
     elif cmd == "report":
         report(sys.argv[2])
+    elif cmd == "merge":
+        merge(sys.argv[2], *sys.argv[3:])
     elif cmd == "keep":
         keep(sys.argv[2])
     elif cmd == "inputs-train":
