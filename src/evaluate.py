@@ -123,8 +123,7 @@ def report(path):
         groups[r["source"]].append(r)
     budgets = (20, 40, 80)
     print("| Answer | n | tokens | cut off | retention (Qwen) | retention (Gemma) | accepted by both | "
-          + " | ".join(f"accepted, {b} tokens or fewer" for b in budgets)
-          + " |")
+          + " | ".join(f"accepted, {b} tokens or fewer" for b in budgets) + " |")
     print("|" + "---|" * (7 + len(budgets)))
     for source, rs in groups.items():
         n = len(rs)
@@ -134,12 +133,33 @@ def report(path):
         for k in keys:
             scored = [retention(r[k]) for r in rs if r[k]]
             cells.append(f"{st.mean(scored):.2f}" if scored else "-")
-        cells.append(f"{p:.2f} ±{1.96 * math.sqrt(p * (1 - p) / n):.2f}")
-        for b in budgets:
-            cells.append(f"{sum(a and r['tokens'] <= b for a, r in zip(ok, rs)) / n:.2f}")
+        if source == "base_normal":  # long answers always add claims beyond the reference, so "accepted" is not meaningful
+            cells += ["n/a"] * (1 + len(budgets))
+        else:
+            cells.append(f"{p:.2f} ±{1.96 * math.sqrt(p * (1 - p) / n):.2f}")
+            for b in budgets:
+                cells.append(f"{sum(a and r['tokens'] <= b for a, r in zip(ok, rs)) / n:.2f}")
         print("| " + " | ".join(cells) + " |")
+    print("± is a 95% range on the accepted share (normal approximation, 195 prompts). base_normal: compare retention only.")
     print(f"replies not parsed: { {k: sum(r[k] is None for r in rows) for k in keys} }")
-    print("± is a 95% range on the accepted share (normal approximation, one test set of 195 prompts)")
+    empty = {(s_, k): sum(not r.get(k + "_raw") for r in rs) for s_, rs in groups.items() for k in keys}
+    print(f"empty replies (rows skipped for memory): { {f'{s_}/{k}': v for (s_, k), v in empty.items() if v} or 0 }")
+
+    def paired(a_name, b_name):
+        a = {r["prompt"]: r for r in groups[a_name]}
+        b = {r["prompt"]: r for r in groups[b_name]}
+        both = [q for q in a if q in b]
+        only_a = sum(bool(accepted(a[q], keys)) and not accepted(b[q], keys) for q in both)
+        only_b = sum(bool(accepted(b[q], keys)) and not accepted(a[q], keys) for q in both)
+        print(f"{a_name} vs {b_name}, same {len(both)} prompts: accepted only by {a_name}: {only_a}, only by {b_name}: {only_b}")
+        for k in keys:  # one judge at a time, to see whether the gap depends on the judge family
+            def acc(r):
+                return bool(r[k]) and retention(r[k]) >= 0.7 and r[k]["unsupported"] == 0
+            print(f"  {k} alone: only {a_name}: {sum(acc(a[q]) and not acc(b[q]) for q in both)}, "
+                  f"only {b_name}: {sum(acc(b[q]) and not acc(a[q]) for q in both)}")
+
+    if "lora_1ep" in groups and "base_brief" in groups:
+        paired("lora_1ep", "base_brief")
 
 
 if __name__ == "__main__":
