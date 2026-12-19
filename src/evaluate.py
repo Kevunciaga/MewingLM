@@ -14,6 +14,10 @@ Variants:
     teacher_short the teacher's own short answer (what the student imitates, an upper reference)
 Greedy decoding. Tokens are counted with the Qwen tokenizer for every variant.
 With N given, only the first N prompts run and files go to out/eval_dry/.
+
+Self-distillation run (student = the teacher model), kept apart from the 2B files:
+    STUDENT=Qwen/Qwen3.5-9B TAG=9b python src/evaluate.py generate
+Then the adapters are out/lora_9b/epoch1 and epoch3, and the files are out/eval_9b/ and judge/inputs/eval_9b.jsonl.
 """
 
 import json
@@ -24,12 +28,17 @@ import sys
 from collections import defaultdict
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-MODEL = "Qwen/Qwen3.5-2B"
-BATCH = 16
+MODEL = os.environ.get("STUDENT", "Qwen/Qwen3.5-2B")
+TAG = os.environ.get("TAG", "")
+SUFFIX = f"_{TAG}" if TAG else ""
+BATCH = int(os.environ.get("BATCH", 16))
 MAX_NEW = 300
 BRIEF = ("Answer in the fewest words that keep every key fact. Use at most 20 words. "
          "Plain text, no markdown, no lists.")
-ADAPTERS = {"lora_1ep": os.path.join(ROOT, "out", "lora_1ep"), "lora_3ep": os.path.join(ROOT, "out", "lora_3ep")}
+if TAG:  # one 3-epoch run, adapter saved after each epoch
+    ADAPTERS = {f"lora_{k}ep": os.path.join(ROOT, "out", f"lora{SUFFIX}", f"epoch{k}") for k in (1, 3)}
+else:  # 2B: two separate runs, 1 and 3 epochs
+    ADAPTERS = {"lora_1ep": os.path.join(ROOT, "out", "lora_1ep"), "lora_3ep": os.path.join(ROOT, "out", "lora_3ep")}
 VARIANTS = ["base_normal", "base_brief", "lora_1ep", "lora_3ep"]
 
 
@@ -45,12 +54,13 @@ def generate(limit=0):
 
     rows = test_rows()
     rows = rows[:limit] if limit else rows
-    folder = os.path.join(ROOT, "out", "eval_dry" if limit else "eval")
+    folder = os.path.join(ROOT, "out", ("eval_dry" if limit else "eval") + SUFFIX)
     os.makedirs(folder, exist_ok=True)
 
     tok = AutoTokenizer.from_pretrained(MODEL)
     tok.padding_side = "left"
     model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.bfloat16, device_map={"": 0})
+    print(f"loaded {MODEL}, {torch.cuda.memory_allocated() / 2**30:.2f} GiB on GPU", flush=True)
     model = PeftModel.from_pretrained(model, ADAPTERS["lora_1ep"], adapter_name="lora_1ep")
     model.load_adapter(ADAPTERS["lora_3ep"], adapter_name="lora_3ep")
     model.eval()
@@ -90,6 +100,8 @@ def generate(limit=0):
                 f.write(json.dumps(a) + "\n")
         print(f"{variant}: mean {st.mean(a['tokens'] for a in answers):.1f} tokens, "
               f"{sum(a['truncated'] for a in answers)} cut off", flush=True)
+        for a in answers[:2]:
+            print(f"  {a['prompt'][:80]!r} -> {a['answer'][:200]!r}", flush=True)
 
 
 def inputs():
@@ -98,7 +110,7 @@ def inputs():
     refs = {r["prompt"]: r for r in test_rows()}
     out = []
     for variant in VARIANTS:
-        for i, line in enumerate(open(os.path.join(ROOT, "out", "eval", f"{variant}.jsonl"))):
+        for i, line in enumerate(open(os.path.join(ROOT, "out", "eval" + SUFFIX, f"{variant}.jsonl"))):
             a = json.loads(line)
             out.append({"id": f"{variant}-{i}", "source": variant, "prompt": a["prompt"], "full": refs[a["prompt"]]["full"],
                         "answer": a["answer"], "tokens": a["tokens"], "truncated": a["truncated"]})
@@ -107,10 +119,10 @@ def inputs():
                     "answer": r["short"], "tokens": len(tok(r["short"])["input_ids"]), "truncated": False})
     folder = os.path.join(ROOT, "judge", "inputs")
     os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "eval.jsonl"), "w") as f:
+    with open(os.path.join(folder, f"eval{SUFFIX}.jsonl"), "w") as f:
         for r in out:
             f.write(json.dumps(r) + "\n")
-    print(f"wrote judge/inputs/eval.jsonl: {len(out)} rows")
+    print(f"wrote judge/inputs/eval{SUFFIX}.jsonl: {len(out)} rows")
 
 
 def report(path):

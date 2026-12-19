@@ -1,9 +1,11 @@
-"""LoRA fine-tune of Qwen3.5-2B on the filtered short answers (out/train_final.jsonl).
+"""LoRA fine-tune of a Qwen3.5 student on the filtered short answers (out/train_final.jsonl).
 
     .venv/bin/python src/train_lora.py                 # full run, adapter saved to out/lora
     .venv/bin/python src/train_lora.py --max-steps 5   # memory check: a few steps, prints peak GPU memory
+    python src/train_lora.py --model Qwen/Qwen3.5-9B --out out/lora_9b   # self-distillation student
 
-Plain LoRA on the bf16 base model (no quantization). Loss only on the answer tokens.
+Plain LoRA on the bf16 base model by default; --load-4bit trains on a 4-bit base (QLoRA) if bf16 does not fit.
+Loss only on the answer tokens. With --save-every-epoch the adapter after epoch k goes to <out>/epoch<k>.
 Sequences are left-padded and only the last LOGITS_KEEP positions go through the output layer,
 because the vocabulary has 248k entries and full-length logits would use most of the spare GPU memory.
 """
@@ -20,11 +22,13 @@ from peft import LoraConfig, get_peft_model
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-MODEL = "Qwen/Qwen3.5-2B"
 LOGITS_KEEP = 48  # answers are at most 25 words, about 40 tokens with the end token
 MAX_PROMPT_TOKENS = 160
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--model", default="Qwen/Qwen3.5-2B")
+parser.add_argument("--load-4bit", action="store_true", help="QLoRA: 4-bit base, as the teacher ran")
+parser.add_argument("--save-every-epoch", action="store_true")
 parser.add_argument("--data", default=os.path.join(ROOT, "out", "train_final.jsonl"))
 parser.add_argument("--out", default=os.path.join(ROOT, "out", "lora"))
 parser.add_argument("--epochs", type=int, default=3)
@@ -40,7 +44,7 @@ args = parser.parse_args()
 random.seed(args.seed)
 torch.manual_seed(args.seed)
 
-tok = AutoTokenizer.from_pretrained(MODEL)
+tok = AutoTokenizer.from_pretrained(args.model)
 tok.padding_side = "left"
 END = "<|im_end|>"
 
@@ -78,7 +82,15 @@ def collate(items):
     return ids, mask, labels
 
 
-model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.bfloat16, device_map={"": 0})
+if args.load_4bit:
+    from transformers import BitsAndBytesConfig  # no prepare_model_for_kbit_training: it upcasts the 2 GB embeddings to fp32
+    quant = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16)
+    model = AutoModelForCausalLM.from_pretrained(args.model, quantization_config=quant, dtype=torch.bfloat16,
+                                                 device_map={"": 0})
+else:
+    model = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.bfloat16, device_map={"": 0})
+print(f"loaded {args.model}{' in 4-bit' if args.load_4bit else ' in bf16'}, "
+      f"{torch.cuda.memory_allocated() / 2**30:.2f} GiB on GPU", flush=True)
 model.config.use_cache = False
 # AutoModelForCausalLM loads the text model only (no vision tower). Every linear layer in the decoder except the
 # two tiny gate projections of the linear-attention layers (in_proj_a, in_proj_b) and lm_head.
@@ -90,6 +102,7 @@ model = get_peft_model(model, lora)
 model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 model.enable_input_require_grads()
 model.print_trainable_parameters()
+assert any(p.requires_grad for p in model.parameters()), "LoRA matched no modules: check target_modules"
 
 
 def loss_of(batch):
@@ -155,10 +168,13 @@ for epoch in range(args.epochs):
                   flush=True)
             running = []
     print(f"epoch {epoch + 1}: validation loss {val_loss():.3f}", flush=True)
+    if args.save_every_epoch and not args.max_steps:
+        model.save_pretrained(os.path.join(args.out, f"epoch{epoch + 1}"))
+        print(f"saved adapter to {args.out}/epoch{epoch + 1}", flush=True)
     if step >= total_steps:
         break
 
 print(f"peak GPU memory {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB", flush=True)
-if not args.max_steps:
+if not args.max_steps and not args.save_every_epoch:
     model.save_pretrained(args.out)
     print(f"saved adapter to {args.out}")
